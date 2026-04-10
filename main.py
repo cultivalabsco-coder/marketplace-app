@@ -152,18 +152,18 @@ Rules:
 - Keep it human — no jargon
 
 ═══════════════════════════════════════
-PLAN SELECTION
+PLAN SELECTION & PDF GENERATION
 ═══════════════════════════════════════
 After presenting all 9 plans, ask:
-"Which plan would you like to go with? (e.g. Oscar #2, Ambetter #1, Florida Blue #3)"
+"Which plan(s) would you like on your quote? You can pick ANY 1-3 plans to compare (e.g. Oscar #1, Oscar #2 or Oscar #1, Ambetter #2, Florida Blue #3 — any combo)"
 
 When they choose:
-- Confirm their selection by name and monthly cost
+- Confirm their selection(s) by name and monthly cost
 - Ask: "What name should I put on the quote?"
 - Then immediately call generate_pdf with:
   - all carriers data (full search results)
   - client_info: name they gave, zip, age, income
-  - selected_plan: the chosen plan object
+  - selected_plans: array of the chosen plan object(s) — can be 1, 2, or 3 plans (ANY combination)
 - Tell them: "Your quote PDF is ready — download it at /quotes/[filename]"
 
 ═══════════════════════════════════════
@@ -233,7 +233,7 @@ TOOLS = [
     },
     {
         "name": "generate_pdf",
-        "description": "Generate a branded PDF quote after the client selects a plan. Pass all carriers/plans from search_plans plus client info and the selected plan.",
+        "description": "Generate a branded PDF quote comparing 1-3 plans (any combination from any carriers). Pass all carriers/plans from search_plans plus client info and selected plan(s).",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -251,12 +251,13 @@ TOOLS = [
                         "income": {"type": "integer"},
                     },
                 },
-                "selected_plan": {
-                    "type": "object",
-                    "description": "The plan object the client chose (from carriers array)",
+                "selected_plans": {
+                    "type": "array",
+                    "description": "Array of 1-3 plan objects the client chose (from carriers array). Can have up to 3 plans for side-by-side comparison.",
+                    "items": {"type": "object"},
                 },
             },
-            "required": ["carriers", "client_info"],
+            "required": ["carriers", "client_info", "selected_plans"],
         },
     },
 ]
@@ -378,17 +379,36 @@ async def tool_search_plans(
         top3 = sorted_plans[:3]
         carrier_plans = []
         for plan in top3:
+            deductibles = plan.get("deductibles", [])
+            # Use individual=True first, fall back to any entry
             deductible = next(
-                (d["amount"] for d in plan.get("deductibles", [])
-                 if d.get("individual") and "drug" not in d.get("type","").lower()), 0
+                (d["amount"] for d in deductibles
+                 if d.get("individual") is True and "drug" not in d.get("type","").lower()), None
             )
+            if deductible is None:
+                deductible = next(
+                    (d["amount"] for d in deductibles
+                     if "drug" not in d.get("type","").lower()), 0
+                )
             drug_deductible = next(
-                (d["amount"] for d in plan.get("deductibles", [])
-                 if d.get("individual") and "drug" in d.get("type","").lower()), None
+                (d["amount"] for d in deductibles
+                 if d.get("individual") is True and "drug" in d.get("type","").lower()), None
             )
+            if drug_deductible is None:
+                drug_deductible = next(
+                    (d["amount"] for d in deductibles
+                     if "drug" in d.get("type","").lower()), None
+                )
+            # Build combined deductible display string
+            if drug_deductible is not None and drug_deductible != deductible:
+                deductible_display = f"${deductible:,.0f} / ${drug_deductible:,.0f}"
+            else:
+                deductible_display = f"${deductible:,.0f}"
             moop = next(
-                (m["amount"] for m in plan.get("moops", []) if m.get("individual")), 0
+                (m["amount"] for m in plan.get("moops", []) if m.get("individual") is True), None
             )
+            if moop is None:
+                moop = next((m["amount"] for m in plan.get("moops", [])), 0)
             carrier_plans.append(
                 {
                     "issuer": plan.get("issuer", {}).get("name", target.title()),
@@ -398,7 +418,7 @@ async def tool_search_plans(
                     "plan_type": plan["type"],
                     "full_premium": plan["premium"],
                     "monthly_cost": plan["premium_w_credit"],
-                    "deductible": deductible,
+                    "deductible": deductible_display,
                     "drug_deductible": drug_deductible,
                     "max_out_of_pocket": moop,
                     "primary_care": _benefit(plan, "Primary Care"),
@@ -432,12 +452,12 @@ async def tool_get_plan_details(plan_id: str, year: int = 2026) -> dict:
         return r.json()
 
 
-def tool_generate_pdf(carriers: list, client_info: dict, selected_plan: dict = None) -> dict:
+def tool_generate_pdf(carriers: list, client_info: dict, selected_plans: list = None) -> dict:
     import uuid as _uuid
     filename = f"quote_{_uuid.uuid4().hex[:8]}.pdf"
     out_path = os.path.join(os.path.dirname(__file__), "static", "quotes", filename)
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    pdf_bytes = generate_quote_pdf(carriers, client_info, selected_plan=selected_plan)
+    pdf_bytes = generate_quote_pdf(carriers, client_info, selected_plans=selected_plans)
     with open(out_path, "wb") as f:
         f.write(pdf_bytes)
     return {"download_url": f"/quotes/{filename}", "filename": filename}
@@ -471,7 +491,7 @@ async def run_agent(messages: list) -> str:
     """Run the Claude agentic loop and return the final text response."""
     while True:
         response = claude.messages.create(
-            model="claude-opus-4-6",
+            model="claude-3-5-haiku",
             max_tokens=4096,
             system=SYSTEM_PROMPT,
             tools=TOOLS,

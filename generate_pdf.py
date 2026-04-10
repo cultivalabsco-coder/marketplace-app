@@ -118,8 +118,7 @@ def _build_header():
 # (label_main, label_sub_or_None, plan_field_key)
 _ROWS = [
     ("Type",                   None,          "plan_type"),
-    ("Deductible",             "Health + RX", "deductible"),
-    ("Deductible",             "Drug",        "drug_deductible"),
+    ("Deductible",             "Medical / Drug", "deductible"),
     ("PCP Visit",              None,          "primary_care"),
     ("Specialist Visit",       None,          "specialist"),
     ("UC - Visit",             None,          "urgent_care"),
@@ -371,24 +370,23 @@ def generate_quote_pdf(carriers, client_info=None, selected_plan=None, selected_
 
     carriers       — list from search_plans: [{"carrier": "Oscar", "plans": [...]}, ...]
     client_info    — dict: {name, zip, age, income, household}
-    selected_plan  — single plan dict (optional)
-    selected_plans — list of plan dicts (optional, one per carrier)
+    selected_plan  — single plan dict (optional, for backward compat)
+    selected_plans — list of plan dicts (1-3 plans, any combination from any carrier)
     """
-    # Collect selected IDs
-    selected_ids = set()
-    if selected_plan:
-        selected_ids.add(selected_plan.get("id"))
+    # Determine display plans
     if selected_plans:
-        for sp in selected_plans:
-            if sp:
-                selected_ids.add(sp.get("id"))
-
-    # One display plan per carrier (the selected one, or first)
-    display_plans = []
-    for carrier_data in carriers:
-        plans  = carrier_data["plans"]
-        chosen = next((p for p in plans if p.get("id") in selected_ids), None)
-        display_plans.append(chosen or plans[0])
+        # Use the selected plans directly (can be 1-3 plans from any carrier)
+        display_plans = [p for p in selected_plans if p]
+    elif selected_plan:
+        # Backward compatibility: single plan
+        display_plans = [selected_plan]
+    else:
+        # Default: one cheapest plan per carrier
+        display_plans = []
+        for carrier_data in carriers:
+            plans = carrier_data["plans"]
+            if plans:
+                display_plans.append(plans[0])
 
     info = client_info or {}
     buf  = BytesIO()
