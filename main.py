@@ -10,6 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import StreamingResponse, Response
 from pydantic import BaseModel
 from generate_pdf import generate_quote_pdf
+from uszipcode import SearchEngine
 
 load_dotenv()
 
@@ -266,15 +267,37 @@ TOOLS = [
 # ── Marketplace API helpers ──────────────────────────────────────────────────
 
 async def _get_county(zipcode: str, year: int = 2026) -> dict:
+    # Use uszipcode for accurate county mapping (more reliable than CMS API)
+    search = SearchEngine()
+    try:
+        zipcode_info = search.by_zipcode(zipcode)
+        if not zipcode_info.county:
+            return {"error": f"No county found for ZIP {zipcode}"}
+        county_name = zipcode_info.county
+        state = zipcode_info.state
+    except Exception as e:
+        return {"error": f"Invalid ZIP code: {zipcode}"}
+
+    # Now get the FIPS code from CMS API using the correct county
     async with httpx.AsyncClient(timeout=10) as http:
         r = await http.get(
             f"{CMS_BASE_URL}/counties/by/zip/{zipcode}?apikey={CMS_API_KEY}&year={year}"
         )
-        r.raise_for_status()
-        counties = r.json().get("counties", [])
-        if not counties:
-            return {"error": f"No county found for ZIP {zipcode}"}
-        return counties[0]
+        try:
+            r.raise_for_status()
+            counties = r.json().get("counties", [])
+            # Find the county matching our uszipcode result
+            for county in counties:
+                if county.get("name", "").lower() == county_name.lower():
+                    return county
+            # If exact match not found, return the first one with uszipcode county name
+            if counties:
+                counties[0]["name"] = county_name
+                return counties[0]
+        except:
+            pass
+
+    return {"error": f"Could not fetch county FIPS code for {county_name}, {state}"}
 
 
 async def _fetch_all_plans(payload: dict) -> list:
