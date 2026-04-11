@@ -390,6 +390,8 @@ async def tool_search_plans(
                     (d["amount"] for d in deductibles
                      if "drug" not in d.get("type","").lower()), 0
                 )
+            deductible = deductible or 0  # Ensure it's a number, not None
+
             drug_deductible = next(
                 (d["amount"] for d in deductibles
                  if d.get("individual") is True and "drug" in d.get("type","").lower()), None
@@ -399,6 +401,7 @@ async def tool_search_plans(
                     (d["amount"] for d in deductibles
                      if "drug" in d.get("type","").lower()), None
                 )
+
             # Build combined deductible display string
             if drug_deductible is not None and drug_deductible != deductible:
                 deductible_display = f"${deductible:,.0f} / ${drug_deductible:,.0f}"
@@ -409,6 +412,7 @@ async def tool_search_plans(
             )
             if moop is None:
                 moop = next((m["amount"] for m in plan.get("moops", [])), 0)
+            moop = moop or 0  # Ensure it's a number, not None
             carrier_plans.append(
                 {
                     "issuer": plan.get("issuer", {}).get("name", target.title()),
