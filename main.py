@@ -495,7 +495,7 @@ async def run_agent(messages: list) -> str:
     """Run the Claude agentic loop and return the final text response."""
     while True:
         response = claude.messages.create(
-            model="claude-3-5-haiku",
+            model="claude-haiku-4-5-20251001",
             max_tokens=4096,
             system=SYSTEM_PROMPT,
             tools=TOOLS,
