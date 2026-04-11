@@ -10,7 +10,6 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import StreamingResponse, Response
 from pydantic import BaseModel
 from generate_pdf import generate_quote_pdf
-from uszipcode import SearchEngine
 
 load_dotenv()
 
@@ -18,6 +17,11 @@ CMS_API_KEY = os.getenv("CMS_API_KEY")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
 CMS_BASE_URL = "https://marketplace.api.healthcare.gov/api/v1"
 TARGET_ISSUERS = ["oscar", "ambetter", "florida blue"]
+
+# Manual overrides for known CMS API county errors (zipcode -> correct_county_name)
+COUNTY_OVERRIDES = {
+    "34746": "Osceola",  # CMS returns Brevard, should be Osceola
+}
 
 app = FastAPI()
 claude = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
@@ -267,37 +271,44 @@ TOOLS = [
 # ── Marketplace API helpers ──────────────────────────────────────────────────
 
 async def _get_county(zipcode: str, year: int = 2026) -> dict:
-    # Use uszipcode for accurate county mapping (more reliable than CMS API)
-    search = SearchEngine()
-    try:
-        zipcode_info = search.by_zipcode(zipcode)
-        if not zipcode_info.county:
-            return {"error": f"No county found for ZIP {zipcode}"}
-        county_name = zipcode_info.county
-        state = zipcode_info.state
-    except Exception as e:
-        return {"error": f"Invalid ZIP code: {zipcode}"}
+    # Check if there's a manual override for this ZIP code
+    if zipcode in COUNTY_OVERRIDES:
+        correct_county = COUNTY_OVERRIDES[zipcode]
+        # Still get FIPS code from CMS, but use the correct county name
+        async with httpx.AsyncClient(timeout=10) as http:
+            r = await http.get(
+                f"{CMS_BASE_URL}/counties/by/zip/{zipcode}?apikey={CMS_API_KEY}&year={year}"
+            )
+            try:
+                r.raise_for_status()
+                counties = r.json().get("counties", [])
+                # Find matching county by name, or use first with corrected name
+                for county in counties:
+                    if county.get("name", "").lower() == correct_county.lower():
+                        return county
+                if counties:
+                    counties[0]["name"] = correct_county
+                    return counties[0]
+            except:
+                pass
 
-    # Now get the FIPS code from CMS API using the correct county
+    # Standard lookup
     async with httpx.AsyncClient(timeout=10) as http:
         r = await http.get(
             f"{CMS_BASE_URL}/counties/by/zip/{zipcode}?apikey={CMS_API_KEY}&year={year}"
         )
-        try:
-            r.raise_for_status()
-            counties = r.json().get("counties", [])
-            # Find the county matching our uszipcode result
-            for county in counties:
-                if county.get("name", "").lower() == county_name.lower():
-                    return county
-            # If exact match not found, return the first one with uszipcode county name
-            if counties:
-                counties[0]["name"] = county_name
-                return counties[0]
-        except:
-            pass
+        r.raise_for_status()
+        counties = r.json().get("counties", [])
+        if not counties:
+            return {"error": f"No county found for ZIP {zipcode}"}
 
-    return {"error": f"Could not fetch county FIPS code for {county_name}, {state}"}
+        # If multiple counties, ask user to clarify
+        if len(counties) > 1:
+            county_names = ", ".join([c.get("name", "Unknown") for c in counties])
+            return {"error": f"ZIP {zipcode} spans multiple counties ({county_names}). Which one are you in?"}
+
+        return counties[0]
+
 
 
 async def _fetch_all_plans(payload: dict) -> list:
